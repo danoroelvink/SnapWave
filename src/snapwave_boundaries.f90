@@ -199,6 +199,62 @@ contains
       !
    end subroutine read_boundary_data_timeseries
 !
+   subroutine check_sector_for_boundary_directions()
+      !
+      ! Each boundary spectrum is centred on its point's direction and spans +/- 90 degrees of it, while a limited
+      ! sector is centred on the Hs-weighted mean boundary direction. If a boundary spectrum does not fit in the
+      ! sector (a direction more than sector/2 - 90 degrees from the mean, plus half a bin), its energy would be
+      ! cut or, with no bin left, undefined: then use sector = 360. Called before the directional grid is made.
+      !
+      use snapwave_data
+      !
+      implicit none
+      !
+      integer :: nrows, ncols, nrows_hs, ncols_hs, npts, lunwd, lunhs, itb, stat
+      real*4 :: tdum, wdmean, maxdev, limit
+      real*4, dimension(:), allocatable :: wd, hs
+      !
+      if (sector >= 360.0) return
+      if (jonswapfile /= '' .or. bndfile(1:4) == 'none') return ! one boundary point, or none
+      !
+      call count_rows_columns(bwdfile, 'bwdfile', nrows, ncols)
+      call count_rows_columns(bhsfile, 'bhsfile', nrows_hs, ncols_hs)
+      if (nrows /= nrows_hs .or. ncols /= ncols_hs) return ! reported when the boundary files are read
+      npts = ncols - 1
+      if (npts < 2) return
+      !
+      allocate (wd(npts))
+      allocate (hs(npts))
+      maxdev = 0.0
+      open (newunit=lunwd, file=trim(bwdfile), status='old', action='read')
+      open (newunit=lunhs, file=trim(bhsfile), status='old', action='read')
+      do itb = 1, nrows
+         read (lunwd, *, iostat=stat) tdum, wd
+         if (stat /= 0) exit
+         read (lunhs, *, iostat=stat) tdum, hs
+         if (stat /= 0) exit
+         wd = (270.0 - wd) * deg2rad
+         if (sum(hs) > 0.0) then
+            wdmean = atan2(sum(sin(wd) * hs), sum(cos(wd) * hs))
+         else
+            wdmean = atan2(sum(sin(wd)), sum(cos(wd)))
+         end if
+         maxdev = max(maxdev, maxval(abs(modulo(wd - wdmean + pi, 2.0 * pi) - pi)))
+      end do
+      close (lunwd)
+      close (lunhs)
+      deallocate (wd, hs)
+      !
+      limit = (0.5 * sector - 90.0 + 0.5 * dtheta) * deg2rad ! sector and dtheta still in degrees here
+      if (maxdev > limit) then
+         call writewarning('boundary directions differ from their mean by up to '//num2str(maxdev * rad2deg)// &
+                           ' degrees: the boundary spectra (+/- 90 degrees of each direction) do not fit in sector = '// &
+                           num2str(sector)//', using sector = 360')
+         sector = 360.0
+      end if
+      !
+   end subroutine check_sector_for_boundary_directions
+   !
    subroutine count_rows_columns(filename, keyword, nrows, ncols)
       !
       ! Count data rows and the number of columns in the first row of an ascii file
@@ -755,8 +811,10 @@ contains
       do ib = 1, nwbnd ! Loop along boundary points
          E0 = 0.0625 * rho * g * hst_bwv(ib)**2
          ms = 1.0 / dst_bwv(ib)**2 - 1.0
-         dist = sign(1.0, cos(theta - wdmean_bwv)) * abs(cos(theta - wdmean_bwv))**ms
-         where (abs(mod(pi + theta - wdmean_bwv, 2.0 * pi) - pi) > 0.999 * pi / 2.0) dist = 0.0
+         ! centred on the point's own direction (not the mean of all boundary points, wdmean_bwv), so that
+         ! boundaries with different directions along them (e.g. around an island) are forced correctly
+         dist = sign(1.0, cos(theta - wdt_bwv(ib))) * abs(cos(theta - wdt_bwv(ib)))**ms
+         where (abs(mod(pi + theta - wdt_bwv(ib), 2.0 * pi) - pi) > 0.999 * pi / 2.0) dist = 0.0
          eet_bwv(:, ib) = dist / sum(dist) * E0 / dtheta
       end do
       !

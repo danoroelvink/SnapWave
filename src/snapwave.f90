@@ -32,6 +32,8 @@ program snapwave
    !
    call read_snapwave_input()            ! Reads snapwave.inp      
    !
+   call check_sector_for_boundary_directions() ! sector = 360 if the boundary spectra do not fit in it
+   !
    call initialize_snapwave_domain()     ! Read mesh, finds upwind neighbors, etc.
    !
    call read_obs_points()
